@@ -1,15 +1,24 @@
-"""CLI control client & astral schedule tick runner for govee-lights."""
+"""CLI control client & astral/local-time schedule runner for govee-lights."""
 
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
 import os
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from .solar import evaluate_astral_due
+
+
+def _local_now() -> dt.datetime:
+    tz_name = os.environ.get("GOVEE_TIMEZONE", "").strip()
+    if tz_name:
+        return dt.datetime.now(ZoneInfo(tz_name))
+    return dt.datetime.now().astimezone()
 
 
 def _default_base_url() -> str:
@@ -35,6 +44,39 @@ def _get(base_url: str, path: str, timeout: float = 10.0) -> str:
         return resp.read().decode("utf-8").strip()
 
 
+def should_fire_off_at(now: dt.datetime, hhmm: str, state_file: Path) -> bool:
+    """Return True once per local day when `now` is within 15 min of HH:MM."""
+    hour_s, min_s = hhmm.strip().split(":", 1)
+    target = now.replace(hour=int(hour_s), minute=int(min_s), second=0, microsecond=0)
+    today_key = now.date().isoformat()
+    state: dict[str, str] = {}
+    if state_file.exists():
+        try:
+            loaded = json.loads(state_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                state = loaded
+        except (OSError, ValueError):
+            state = {}
+    if state.get("off") == today_key:
+        return False
+    if target <= now < target + dt.timedelta(minutes=15):
+        state["off"] = today_key
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = state_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(state_file)
+        return True
+    return False
+
+
+def run_off_at(base_url: str, hhmm: str) -> int:
+    state_dir = Path(os.environ.get("GOVEE_STATE_DIR", "/var/lib/govee-lights"))
+    if should_fire_off_at(_local_now(), hhmm, state_dir / "off-state.json"):
+        _post(base_url, "/off")
+        print(f"off-at: turned lights off for local {hhmm}")
+    return 0
+
+
 def run_astral_tick(base_url: str) -> int:
     lat_raw = os.environ.get("GOVEE_LATITUDE", "").strip()
     lon_raw = os.environ.get("GOVEE_LONGITUDE", "").strip()
@@ -46,7 +88,7 @@ def run_astral_tick(base_url: str) -> int:
     state_dir = Path(os.environ.get("GOVEE_STATE_DIR", "/var/lib/govee-lights"))
     sr_off = int(os.environ.get("GOVEE_SUNRISE_OFFSET_MIN", "180"))
     ss_off = int(os.environ.get("GOVEE_SUNSET_OFFSET_MIN", "165"))
-    now = dt.datetime.now().astimezone()
+    now = _local_now()
 
     due = evaluate_astral_due(
         now=now,
@@ -86,6 +128,8 @@ def main() -> int:
     sub.add_parser("state")
     sub.add_parser("reprobe")
     sub.add_parser("astral-tick")
+    p_off_at = sub.add_parser("off-at")
+    p_off_at.add_argument("hhmm")
     p_br = sub.add_parser("brightness")
     p_br.add_argument("value", type=int)
     p_tmp = sub.add_parser("temp")
@@ -103,6 +147,8 @@ def main() -> int:
 
     if args.cmd == "astral-tick":
         return run_astral_tick(args.base_url)
+    if args.cmd == "off-at":
+        return run_off_at(args.base_url, args.hhmm)
     if args.cmd == "state":
         print(_get(args.base_url, "/state"))
     elif args.cmd == "reprobe":

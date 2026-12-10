@@ -10,6 +10,7 @@ import zipfile
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from govee_lights.ctl import should_fire_off_at
 from govee_lights.shortcuts import build_shortcuts_zip_bytes
 from govee_lights.solar import evaluate_astral_due, sunrise_sunset_local
 
@@ -43,6 +44,17 @@ class SolarAndShortcutsTest(unittest.TestCase):
             )
             self.assertEqual(first, ["sunrise"])
             self.assertEqual(second, [])
+
+    def test_off_at_fires_once_per_local_day(self) -> None:
+        tz = ZoneInfo("Europe/London")
+        at_4am = dt.datetime(2026, 6, 21, 4, 0, 10, tzinfo=tz)
+        with tempfile.TemporaryDirectory() as td:
+            sf = Path(td) / "off-state.json"
+            self.assertFalse(
+                should_fire_off_at(dt.datetime(2026, 6, 21, 3, 59, tzinfo=tz), "04:00", sf)
+            )
+            self.assertTrue(should_fire_off_at(at_4am, "04:00", sf))
+            self.assertFalse(should_fire_off_at(at_4am + dt.timedelta(minutes=2), "04:00", sf))
 
     def test_shortcuts_zip_schema(self) -> None:
         blob = build_shortcuts_zip_bytes("http://198.51.100.10:8900")

@@ -101,10 +101,10 @@ in
         description = "Enable declarative astral (sunrise/sunset) and 04:00 off timers.";
       };
 
-      offCalendar = lib.mkOption {
+      offTime = lib.mkOption {
         type = lib.types.str;
-        default = "*-*-* 04:00:00";
-        description = "systemd OnCalendar expression for turning lights off.";
+        default = "04:00";
+        description = "Local HH:MM time (in GOVEE_TIMEZONE) to turn lights off.";
       };
 
       sunriseOffsetMinutes = lib.mkOption {
@@ -166,6 +166,7 @@ in
     };
 
     users.groups.${cfg.group} = { };
+    users.groups.bluetooth = { };
 
     systemd.tmpfiles.rules = [
       "d ${cfg.stateDir} 0750 ${cfg.user} ${cfg.group} -"
@@ -229,11 +230,13 @@ in
       onFailure = cfg.onFailure;
       environment = {
         GOVEE_PORT = toString cfg.port;
+        GOVEE_STATE_DIR = cfg.stateDir;
       };
       serviceConfig = timerSandboxBase // {
         Type = "oneshot";
         EnvironmentFile = [ cfg.environmentFile ];
-        ExecStart = "${cfg.package}/bin/govee-lights-ctl off";
+        ReadWritePaths = [ cfg.stateDir ];
+        ExecStart = "${cfg.package}/bin/govee-lights-ctl off-at ${cfg.schedules.offTime}";
       };
     };
 
@@ -241,7 +244,8 @@ in
       description = "Daily 04:00 off timer for Govee lights";
       wantedBy = [ "timers.target" ];
       timerConfig = {
-        OnCalendar = cfg.schedules.offCalendar;
+        OnCalendar = "*-*-* *:00:00";
+        AccuracySec = "15s";
         Persistent = false;
         Unit = "govee-lights-off.service";
       };
