@@ -8,6 +8,7 @@ import http.server
 import importlib.resources
 import json
 import math
+import os
 import queue
 import random
 import signal
@@ -283,14 +284,15 @@ class Controller(threading.Thread):
             await self._drop_client(c)
             raise
 
-        def cb(_sender: Any, data: bytearray) -> None:
-            self.acks[key] += 1
-            self.last_ack[key] = bytes(data).hex()
+        if os.environ.get("GOVEE_BLE_NOTIFY", "").strip() == "1":
+            def cb(_sender: Any, data: bytearray) -> None:
+                self.acks[key] += 1
+                self.last_ack[key] = bytes(data).hex()
 
-        try:
-            await c.start_notify(NOTIFY_CHAR, cb)
-        except Exception as e:
-            print(f"  [{key}] notify subscribe failed: {type(e).__name__}", flush=True)
+            try:
+                await c.start_notify(NOTIFY_CHAR, cb)
+            except Exception as e:
+                print(f"  [{key}] notify subscribe failed: {type(e).__name__}: {e}", flush=True)
         self.clients[key] = c
         if not self.link[key]:
             self.link[key] = True
@@ -372,7 +374,7 @@ class Controller(threading.Thread):
         except Exception as e:
             if self.link[key]:
                 print(
-                    f"  [{key}] BLE write failed -> link DOWN: {type(e).__name__}",
+                    f"  [{key}] BLE write failed -> link DOWN: {type(e).__name__}: {e}",
                     flush=True,
                 )
             self.link[key] = False
@@ -488,14 +490,20 @@ class Controller(threading.Thread):
                 )
                 written.add("temp")
         else:
-            if on is not None and await self._write(key, f_power(bool(on))):
-                written.add("on")
-            if brightness is not None and await self._write(key, f_brightness(int(brightness))):
-                written.add("brightness")
-            if rgb is not None and await self._write(key, f_rgb(*rgb)):
-                written.add("rgb")
-            if temp is not None and rgb is None and await self._write(key, f_cct(int(temp))):
-                written.add("temp")
+            ble_ops: list[tuple[str, bytes]] = []
+            if on is not None:
+                ble_ops.append(("on", f_power(bool(on))))
+            if brightness is not None:
+                ble_ops.append(("brightness", f_brightness(int(brightness))))
+            if rgb is not None:
+                ble_ops.append(("rgb", f_rgb(*rgb)))
+            elif temp is not None:
+                ble_ops.append(("temp", f_cct(int(temp))))
+            for idx, (field_name, pkt) in enumerate(ble_ops):
+                if idx > 0:
+                    await asyncio.sleep(0.03)
+                if await self._write(key, pkt):
+                    written.add(field_name)
         with self.lock:
             want = self.desired[key]
             if "on" in written:
