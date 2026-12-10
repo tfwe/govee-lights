@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "govee-lights"
+version = "0.1.0"
+description = "Local Govee H6008 LAN/BLE lighting daemon, web panel, and astral scheduler"
+requires-python = ">=3.11"
+dependencies = [
+    "bleak",
+    "dbus-fast",
+]
+
+[project.scripts]
+govee-lights = "govee_lights.service:main"
+govee-lights-ctl = "govee_lights.ctl:main"
+govee-lights-shortcuts = "govee_lights.shortcuts:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+govee_lights = ["web/index.html"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

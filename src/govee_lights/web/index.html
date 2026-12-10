@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lights — Govee Control Panel</title>
+<style>
+  :root{
+    --bg:#111214; --card:#1c1c1e; --line:#2c2c30; --fg:#f2f2f4; --dim:#8e8e96;
+    --accent:#3b82f6; --warm:#ff9d4d; --cool:#cfe4ff; --ok:#34d399; --bad:#f87171;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+       font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  .wrap{max-width:720px;margin:0 auto;padding:20px 16px 40px}
+  h1{font-size:20px;margin:0 0 2px}
+  h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);
+     margin:0 0 10px;font-weight:600}
+  .sub{color:var(--dim);font-size:13px;margin-bottom:18px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;
+        padding:14px;margin-bottom:14px}
+  .row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .grow{flex:1}
+  button{background:#26262a;color:var(--fg);border:1px solid var(--line);
+         border-radius:9px;padding:9px 14px;font-size:14px;cursor:pointer}
+  button:hover{border-color:#3d3d44}
+  button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+  button.wide{flex:1}
+  .pill{font-size:12px;padding:4px 9px;border-radius:99px;background:#26262a;
+        color:var(--dim);border:1px solid var(--line)}
+  .pill.ok{color:var(--ok);border-color:#1f4d3a}
+  .pill.bad{color:var(--bad);border-color:#5a2a2a}
+  input[type=range]{width:100%;accent-color:var(--accent);height:26px}
+  .big{font-variant-numeric:tabular-nums;font-size:22px;font-weight:600}
+  .unit{color:var(--dim);font-size:13px;font-weight:400}
+  input[type=color]{width:64px;height:44px;padding:0;border:1px solid var(--line);
+                    border-radius:9px;background:none;cursor:pointer}
+  .swatches{display:flex;gap:8px;flex-wrap:wrap}
+  .sw{width:34px;height:34px;border-radius:9px;border:1px solid #0004;cursor:pointer}
+  .temp-track{height:8px;border-radius:99px;margin:8px 0 -6px;
+    background:linear-gradient(90deg,#ff8a3d,#ffc78a,#fff6ec,#dceaff,#b9d4ff)}
+  .muted{color:var(--dim);font-size:13px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
+  th{color:var(--dim);font-weight:600;font-size:12px;text-transform:uppercase;
+     letter-spacing:.05em}
+  code{background:#26262a;border-radius:5px;padding:1px 5px;font-size:12px}
+  .flash{opacity:0;transition:opacity .15s}
+  .flash.show{opacity:1}
+  .mode{font-size:12px;color:var(--dim);margin-top:10px;padding-top:10px;
+        border-top:1px solid var(--line)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Lights</h1>
+  <div class="sub">Govee LAN/BLE service at <code id="origin"></code></div>
+
+  <div class="card">
+    <div class="row">
+      <div class="grow"><h2 style="margin:0">Target</h2></div>
+      <button data-side="" class="side on">Both</button>
+      <button data-side="left" class="side">Left</button>
+      <button data-side="right" class="side">Right</button>
+      <span id="conn" class="pill">connecting…</span>
+      <span id="sent" class="pill flash">sent</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Power</h2>
+    <div class="row">
+      <button id="b-on" class="wide">Turn on</button>
+      <button id="b-off" class="wide">Turn off</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Brightness</h2>
+    <div class="row">
+      <div class="grow">
+        <input id="bright" type="range" min="0" max="100" value="100">
+      </div>
+      <div class="big"><span id="bright-v">100</span><span class="unit"> %</span></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Colour</h2>
+    <div class="row">
+      <input id="colour" type="color" value="#ff9d4d">
+      <div class="big grow" id="colour-v">rgb(255, 157, 77)</div>
+    </div>
+    <div class="swatches" style="margin-top:12px" id="colour-sw"></div>
+  </div>
+
+  <div class="card">
+    <h2>Colour temperature</h2>
+    <div class="temp-track"></div>
+    <input id="temp" type="range" min="2700" max="6500" step="50" value="4000">
+    <div class="row">
+      <div class="big grow"><span id="temp-v">4000</span><span class="unit"> K</span></div>
+      <div class="muted">clamped by firmware to 2700–6500 K</div>
+    </div>
+    <div class="swatches" style="margin-top:12px" id="temp-sw"></div>
+    <div class="mode" id="mode"></div>
+  </div>
+
+  <div class="card">
+    <h2>Scenes</h2>
+    <div class="row" id="scenes"></div>
+    <div class="muted" style="margin-top:10px">
+      Animated scenes re-render at ~10 Hz; presets apply once.
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Device state</h2>
+    <table>
+      <thead><tr><th>device</th><th>on</th><th>bright</th><th>colour / temp</th>
+      <th>transport</th><th>source</th><th>acks</th></tr></thead>
+      <tbody id="state"></tbody>
+    </table>
+    <div class="muted" style="margin-top:10px">
+      Over BLE there is no readback: <strong>assumed</strong> means "what we last
+      commanded", not what the room is doing. The LAN API reports measured state.
+      <code>acks</code> counts frames the hardware acknowledged.
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>API</h2>
+    <div class="muted">
+      <code>GET /state</code> ·
+      <code>/on</code> · <code>/off</code> ·
+      <code>/brightness?value=0-100</code> ·
+      <code>/colour?r=&amp;g=&amp;b=[&amp;bright=][&amp;label=]</code> ·
+      <code>/temp?k=2700-6500</code> ·
+      <code>/scene?name=candle|fire|breathe|rainbow|chase|warm|daylight|off</code> ·
+      <code>/reprobe</code><br>
+      Per-device targeting on any of them: <code>?side=left|right</code>.
+    </div>
+  </div>
+</div>
+
+<script>
+const API = location.origin;
+document.getElementById('origin').textContent = API;
+let side = '';
+let dragging = {bright:false, colour:false, temp:false};
+let lastMode = 'colour';
+
+const q = extra => {
+  const p = new URLSearchParams(extra || {});
+  if (side) p.set('side', side);
+  const s = p.toString();
+  return s ? '?' + s : '';
+};
+
+let flashT;
+function sent(){
+  const el = document.getElementById('sent');
+  el.classList.add('show');
+  clearTimeout(flashT);
+  flashT = setTimeout(() => el.classList.remove('show'), 700);
+}
+
+async function call(path, params){
+  try{
+    const r = await fetch(API + path + q(params), {cache:'no-store'});
+    if(!r.ok) console.warn(path, r.status, await r.text());
+    else sent();
+  }catch(e){ console.warn('call failed', path, e); }
+  refresh();
+}
+
+document.querySelectorAll('.side').forEach(b => b.onclick = () => {
+  side = b.dataset.side;
+  document.querySelectorAll('.side').forEach(x => x.classList.toggle('on', x === b));
+  refresh();
+});
+
+document.getElementById('b-on').onclick  = () => call('/on');
+document.getElementById('b-off').onclick = () => call('/off');
+
+const bright = document.getElementById('bright'), brightV = document.getElementById('bright-v');
+let brightT;
+bright.addEventListener('input', () => {
+  dragging.bright = true;
+  brightV.textContent = bright.value;
+  clearTimeout(brightT);
+  brightT = setTimeout(() => {
+    dragging.bright = false;
+    call('/brightness', {value: bright.value});
+  }, 140);
+});
+
+const colour = document.getElementById('colour'), colourV = document.getElementById('colour-v');
+const hexToRgb = h => [1,3,5].map(i => parseInt(h.slice(i, i+2), 16));
+function colourCommit(){
+  const [r,g,b] = hexToRgb(colour.value);
+  colourV.textContent = `rgb(${r}, ${g}, ${b})`;
+  lastMode = 'colour';
+  call('/colour', {r, g, b, bright: bright.value, label:'webapp'});
+}
+let colourT;
+colour.addEventListener('input', () => {
+  const [r,g,b] = hexToRgb(colour.value);
+  colourV.textContent = `rgb(${r}, ${g}, ${b})`;
+  clearTimeout(colourT);
+  colourT = setTimeout(colourCommit, 220);
+});
+const COLOURS = [[255,255,255],[255,157,77],[255,147,41],[255,0,0],[0,255,0],[0,90,255],[255,0,200]];
+const csw = document.getElementById('colour-sw');
+COLOURS.forEach(([r,g,b]) => {
+  const d = document.createElement('div');
+  d.className = 'sw';
+  d.style.background = `rgb(${r},${g},${b})`;
+  d.onclick = () => {
+    colour.value = '#' + [r,g,b].map(v => v.toString(16).padStart(2,'0')).join('');
+    colourCommit();
+  };
+  csw.appendChild(d);
+});
+
+const temp = document.getElementById('temp'), tempV = document.getElementById('temp-v');
+let tempT;
+temp.addEventListener('input', () => {
+  dragging.temp = true;
+  tempV.textContent = temp.value;
+  clearTimeout(tempT);
+  tempT = setTimeout(() => {
+    dragging.temp = false;
+    lastMode = 'white';
+    call('/temp', {k: temp.value});
+  }, 140);
+});
+const TEMPS = [2700, 3500, 4500, 5500, 6500];
+const tsw = document.getElementById('temp-sw');
+TEMPS.forEach(k => {
+  const d = document.createElement('div');
+  d.className = 'sw';
+  const t = (k - 2700) / (6500 - 2700);
+  d.style.background = `rgb(255, ${Math.round(157 + t*98)}, ${Math.round(77 + t*178)})`;
+  d.title = k + ' K';
+  d.onclick = () => { temp.value = k; tempV.textContent = k; lastMode = 'white';
+                      call('/temp', {k}); };
+  tsw.appendChild(d);
+});
+
+const SCENES = [['candle','animated'],['fire','animated'],['breathe','animated'],
+                ['rainbow','animated'],['chase','animated'],
+                ['warm','preset'],['daylight','preset'],['off','preset']];
+const sc = document.getElementById('scenes');
+SCENES.forEach(([name, kind]) => {
+  const b = document.createElement('button');
+  b.textContent = name;
+  b.title = kind;
+  b.onclick = () => { lastMode = 'scene'; call('/scene', {name}); };
+  sc.appendChild(b);
+});
+
+const MODE_TEXT = {
+  colour: 'Colour mode: the frame carries R,G,B and the bulb lights its RGB channels.',
+  white:  'White mode: the frame carries a Kelvin value instead of colour, so the bulb lights its dedicated white channel.',
+  scene:  'A scene is running (it re-renders and will override the sliders).',
+};
+async function refresh(){
+  try{
+    const r = await fetch(API + '/state', {cache:'no-store'});
+    const s = await r.json();
+    const conn = document.getElementById('conn');
+    conn.textContent = 'connected · ' + (s.scene || '?');
+    conn.className = 'pill ok';
+
+    document.getElementById('mode').textContent = MODE_TEXT[lastMode] || '';
+
+    const tb = document.getElementById('state');
+    tb.innerHTML = '';
+    const want = side ? [side] : Object.keys(s.devices);
+    want.forEach(k => {
+      const d = s.devices[k];
+      const colourTxt = d.rgb ? `rgb(${d.rgb.r},${d.rgb.g},${d.rgb.b})`
+                              : (d.temp ? `${d.temp} K` : '—');
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td>${k}</td><td>${d.on ? 'on' : 'off'}</td>
+        <td>${d.brightness ?? '—'}</td><td>${colourTxt}</td>
+        <td>${d.transport}</td>
+        <td style="color:${d.source === 'measured' ? 'var(--ok)' : 'var(--dim)'}">${d.source}</td>
+        <td>${d.acks}</td>`;
+      tb.appendChild(tr);
+      if (!dragging.bright && d.brightness != null){ bright.value = d.brightness;
+        brightV.textContent = d.brightness; }
+    });
+  }catch(e){
+    const conn = document.getElementById('conn');
+    conn.textContent = 'offline';
+    conn.className = 'pill bad';
+  }
+}
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>

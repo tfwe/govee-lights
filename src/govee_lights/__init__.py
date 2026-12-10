@@ -1,0 +1,4 @@
+"""Local Govee H6008 LAN/BLE lighting service."""
+
+__all__ = ["__version__"]
+__version__ = "0.1.0"
