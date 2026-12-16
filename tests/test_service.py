@@ -3,9 +3,12 @@ from __future__ import annotations
 import asyncio
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+from bleak.exc import BleakBluetoothNotAvailableError, BleakBluetoothNotAvailableReason
 
 from govee_lights.config import load_service_config
 from govee_lights.service import Controller, load_web_app_html
@@ -109,6 +112,108 @@ class ControllerModeExclusivityTest(unittest.TestCase):
         self.assertIn("Govee LAN/BLE service", html)
         self.assertIn("/state", html)
 
+
+
+class ControllerBleBootResilienceTest(unittest.TestCase):
+    def test_connect_ble_survives_powered_off_adapter_and_continues_to_other_device(self) -> None:
+        ctrl = Controller(SAMPLE_DEVICES)
+        calls: list[str] = []
+        attached: list[str] = []
+
+        async def fake_find(addr: str, timeout: float = 25.0) -> object:
+            calls.append(addr)
+            if addr == SAMPLE_DEVICES["left"]["ble"]:
+                raise BleakBluetoothNotAvailableError(
+                    "No powered Bluetooth adapters found.",
+                    BleakBluetoothNotAvailableReason.POWERED_OFF,
+                )
+            return object()
+
+        async def fake_attach(key: str, dev: object) -> None:
+            attached.append(key)
+
+        async def run_flow() -> None:
+            with (
+                patch(
+                    "govee_lights.service.BleakScanner.find_device_by_address",
+                    side_effect=fake_find,
+                ),
+                patch.object(ctrl, "_attach", side_effect=fake_attach),
+            ):
+                await ctrl._connect_ble()
+
+        asyncio.run(run_flow())
+        self.assertEqual(calls, [SAMPLE_DEVICES["left"]["ble"], SAMPLE_DEVICES["right"]["ble"]])
+        self.assertEqual(attached, ["right"])
+
+    def test_main_starts_supervisor_and_drains_commands_when_connect_ble_fails(self) -> None:
+        ctrl = Controller(SAMPLE_DEVICES)
+        supervised = False
+        applied: list[str] = []
+
+        async def fake_probe() -> None:
+            return None
+
+        async def fake_find(addr: str, timeout: float = 25.0) -> object:
+            raise BleakBluetoothNotAvailableError(
+                "No powered Bluetooth adapters found.",
+                BleakBluetoothNotAvailableReason.POWERED_OFF,
+            )
+
+        async def fake_keepalive() -> None:
+            await asyncio.sleep(10)
+
+        async def fake_supervise() -> None:
+            nonlocal supervised
+            supervised = True
+            await asyncio.sleep(10)
+
+        async def fake_apply_set(fields: dict[str, object], target: str | None = None) -> None:
+            applied.append("on" if fields.get("on") else "off")
+            ctrl.stop()
+
+        ctrl.submit({"kind": "set", "label": "on", "target": None, "fields": {"on": True}})
+
+        async def run_flow() -> None:
+            with (
+                patch.object(ctrl, "_probe_lan", side_effect=fake_probe),
+                patch(
+                    "govee_lights.service.BleakScanner.find_device_by_address",
+                    side_effect=fake_find,
+                ),
+                patch.object(ctrl, "_keepalive", side_effect=fake_keepalive),
+                patch.object(ctrl, "_supervise", side_effect=fake_supervise),
+                patch.object(ctrl, "_apply_set", side_effect=fake_apply_set),
+            ):
+                await ctrl._main()
+
+        asyncio.run(run_flow())
+        self.assertTrue(supervised)
+        self.assertEqual(applied, ["on"])
+
+    def test_fatal_worker_exception_records_error_invokes_callback_and_clears_loop(self) -> None:
+        fatal_seen: list[BaseException] = []
+        done = threading.Event()
+
+        def on_fatal(exc: BaseException) -> None:
+            fatal_seen.append(exc)
+            done.set()
+
+        ctrl = Controller(SAMPLE_DEVICES, on_fatal=on_fatal)
+
+        async def boom() -> None:
+            raise RuntimeError("unexpected worker failure")
+
+        with patch.object(ctrl, "_main", side_effect=boom):
+            ctrl.start()
+            self.assertTrue(done.wait(timeout=5.0))
+            ctrl.join(timeout=5.0)
+
+        self.assertIsInstance(ctrl.fatal_error, RuntimeError)
+        self.assertEqual(len(fatal_seen), 1)
+        self.assertIs(fatal_seen[0], ctrl.fatal_error)
+        self.assertIsNone(ctrl.reprobe())
+        self.assertFalse(ctrl.snapshot()["worker_alive"])
 
 if __name__ == "__main__":
     unittest.main()

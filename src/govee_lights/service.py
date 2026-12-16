@@ -15,7 +15,9 @@ import signal
 import socketserver
 import threading
 import time
+import traceback
 import urllib.parse
+from collections.abc import Callable
 from typing import Any
 
 from bleak import BleakClient, BleakScanner
@@ -94,9 +96,15 @@ class Fire:
 class Controller(threading.Thread):
     """Owns the bulbs. Commands in via queue, state out via locked snapshot."""
 
-    def __init__(self, devices: dict[str, dict[str, str]]) -> None:
+    def __init__(
+        self,
+        devices: dict[str, dict[str, str]],
+        on_fatal: Callable[[BaseException], None] | None = None,
+    ) -> None:
         super().__init__(daemon=True)
         self.devices = devices
+        self._on_fatal = on_fatal
+        self.fatal_error: BaseException | None = None
         self.q: queue.Queue[dict[str, Any]] = queue.Queue()
         self.lock = threading.Lock()
         self.state: dict[str, dict[str, Any]] = {
@@ -154,6 +162,7 @@ class Controller(threading.Thread):
                 s["acks"] = self.acks[k]
             return {
                 "scene": self.label,
+                "worker_alive": self.is_alive(),
                 "devices": json.loads(json.dumps(self.state)),
             }
 
@@ -163,12 +172,20 @@ class Controller(threading.Thread):
         self.loop = loop
         try:
             loop.run_until_complete(self._main())
+        except Exception as exc:
+            self.fatal_error = exc
+            traceback.print_exc()
+            if not self._stop_event.is_set() and self._on_fatal is not None:
+                self._on_fatal(exc)
         finally:
-            loop.run_until_complete(self._shutdown_clients())
-            loop.close()
+            try:
+                loop.run_until_complete(self._shutdown_clients())
+            finally:
+                loop.close()
+                self.loop = None
 
     def reprobe(self) -> Any:
-        if self.loop is None:
+        if self.loop is None or self.loop.is_closed():
             return None
         return asyncio.run_coroutine_threadsafe(self._probe_lan(), self.loop)
 
@@ -260,11 +277,18 @@ class Controller(threading.Thread):
         for key, d in self.devices.items():
             if self.lan_ok[key] or not d.get("ble"):
                 continue
-            dev = await BleakScanner.find_device_by_address(d["ble"], timeout=25.0)
-            if dev is None:
-                print(f"  [{key}] BLE device not found", flush=True)
-                continue
-            await self._attach(key, dev)
+            try:
+                dev = await BleakScanner.find_device_by_address(d["ble"], timeout=25.0)
+                if dev is None:
+                    print(f"  [{key}] BLE device not found", flush=True)
+                    continue
+                await self._attach(key, dev)
+            except Exception as e:
+                print(
+                    f"  [{key}] initial BLE connect failed (supervisor will retry): "
+                    f"{type(e).__name__}: {e}",
+                    flush=True,
+                )
 
     async def _keepalive(self) -> None:
         while not self._stop_event.is_set():
@@ -650,6 +674,10 @@ def make_handler(
             return side
 
         def _act(self, path: str, q: dict[str, list[str]]) -> None:
+            if ctrl.fatal_error is not None or (
+                ctrl.ident is not None and not ctrl.is_alive()
+            ):
+                return self._send("worker not running", code=503)
             try:
                 tgt = self._target(q)
                 print(f"  <- {self.command} {path} {q or ''}", flush=True)
@@ -737,11 +765,20 @@ class Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
 
-def run_server(cfg: ServiceConfig) -> None:
-    ctrl = Controller(cfg.devices)
+def run_server(cfg: ServiceConfig) -> int:
+    fatal_exc: list[BaseException] = []
+    srv_holder: list[Server] = []
+
+    def _on_fatal(exc: BaseException) -> None:
+        fatal_exc.append(exc)
+        if srv_holder:
+            threading.Thread(target=srv_holder[0].shutdown, daemon=True).start()
+
+    ctrl = Controller(cfg.devices, on_fatal=_on_fatal)
     ctrl.start()
     time.sleep(1.0)
     srv = Server((cfg.bind_host, cfg.port), make_handler(ctrl, public_url=cfg.public_url))
+    srv_holder.append(srv)
 
     def _handle_signal(_signum: int, _frame: Any) -> None:
         ctrl.stop()
@@ -752,16 +789,17 @@ def run_server(cfg: ServiceConfig) -> None:
 
     print(f"govee-lights listening on {cfg.bind_host}:{cfg.port}", flush=True)
     try:
-        srv.serve_forever()
+        if not fatal_exc:
+            srv.serve_forever()
     finally:
         ctrl.stop()
         srv.server_close()
+    return 1 if fatal_exc else 0
 
 
 def main() -> int:
     cfg = load_service_config()
-    run_server(cfg)
-    return 0
+    return run_server(cfg)
 
 
 if __name__ == "__main__":

@@ -174,8 +174,8 @@ in
 
     systemd.services.govee-lights = {
       description = "Govee H6008 LAN/BLE lighting service (HTTP API + control panel)";
-      after = [ "network-online.target" "bluetooth.target" "tailscaled.service" ];
-      wants = [ "network-online.target" "bluetooth.target" ];
+      after = [ "network-online.target" "bluetooth.target" "bluetooth.service" "tailscaled.service" ];
+      wants = [ "network-online.target" "bluetooth.target" "bluetooth.service" ];
       wantedBy = [ "multi-user.target" ];
       onFailure = cfg.onFailure;
 
